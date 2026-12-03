@@ -124,6 +124,18 @@ namespace Stickie
             note.BringNoteToFront();
         }
 
+        /// <summary>Brings back the most recently closed note, where it was and as it was.</summary>
+        public void ReopenClosed()
+        {
+            var id = Store.ReopenLatest();
+            if (id == null) { System.Media.SystemSounds.Beep.Play(); return; }
+            if (open.Any(note => note.Id == id)) return;
+            var reopened = new NoteForm(this, id, null);
+            Add(reopened);
+            reopened.BringNoteToFront();
+            Startup.Enable();
+        }
+
         public void BringAllToFront()
         {
             foreach (var note in open.ToArray()) note.BringNoteToFront();
@@ -254,7 +266,13 @@ namespace Stickie
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Select all", null, (s, e) => box.SelectAll());
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("New note", null, (s, e) => notes.NewNote(this));
+            menu.Items.Add(new ToolStripMenuItem("New note", null, (s, e) => notes.NewNote(this)) { ShortcutKeyDisplayString = "Ctrl+N" });
+            var reopen = new ToolStripMenuItem("Reopen closed note", null, (s, e) => notes.ReopenClosed())
+            {
+                ShortcutKeyDisplayString = "Ctrl+Shift+T",
+            };
+            menu.Items.Add(reopen);
+            menu.Opening += (s, e) => reopen.Enabled = Store.HasClosed();
             return menu;
         }
 
@@ -268,6 +286,7 @@ namespace Stickie
                 case Keys.Control | Keys.T: ToggleEffect(Fx.Strike); return true;
                 case Keys.Control | Keys.Shift | Keys.L: ToggleBullets(); return true;
                 case Keys.Control | Keys.N: notes.NewNote(this); return true;
+                case Keys.Control | Keys.Shift | Keys.T: notes.ReopenClosed(); return true;
                 default: return false;
             }
         }
@@ -829,15 +848,44 @@ namespace Stickie
                     var target = Path.Combine(ClosedDir, Path.GetFileName(path));
                     if (File.Exists(target)) File.Delete(target);
                     File.Move(path, target);
+                    File.SetLastWriteTime(target, DateTime.Now); // the closing order, for reopening
                 }
-                var old = Directory.GetFiles(ClosedDir, "*.rtf").OrderByDescending(f => f, StringComparer.Ordinal).Skip(KeepClosed);
-                foreach (var path in old)
+                foreach (var path in ClosedNotes().Skip(KeepClosed))
                 {
                     File.Delete(path);
                     File.Delete(Path.ChangeExtension(path, ".txt"));
                 }
             }
             catch (Exception) { }
+        }
+
+        /// <summary>Closed notes' text files, most recently closed first.</summary>
+        static IEnumerable<string> ClosedNotes()
+        {
+            if (!Directory.Exists(ClosedDir)) return new string[0];
+            return Directory.GetFiles(ClosedDir, "*.rtf").OrderByDescending(File.GetLastWriteTimeUtc);
+        }
+
+        public static bool HasClosed() { return ClosedNotes().Any(); }
+
+        /// <summary>Moves the most recently closed note back to notes\ and returns its id, or null when there is none.</summary>
+        public static string ReopenLatest()
+        {
+            try
+            {
+                var latest = ClosedNotes().FirstOrDefault();
+                if (latest == null) return null;
+                var id = Path.GetFileNameWithoutExtension(latest);
+                Directory.CreateDirectory(NotesDir);
+                foreach (var extension in new[] { ".rtf", ".txt" })
+                {
+                    var source = Path.ChangeExtension(latest, extension);
+                    var target = extension == ".rtf" ? RtfPath(id) : WindowPath(id);
+                    if (File.Exists(source) && !File.Exists(target)) File.Move(source, target);
+                }
+                return id;
+            }
+            catch (Exception) { return null; }
         }
 
         public static SavedWindow ReadWindow(string id)

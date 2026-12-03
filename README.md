@@ -25,6 +25,7 @@ across restarts and shutdowns, and go away only when you close them.
 | Shortcut | Action |
 |---|---|
 | Ctrl+N | New note |
+| Ctrl+Shift+T | Reopen the last closed note |
 | Ctrl+B | Bold |
 | Ctrl+I | Italic |
 | Ctrl+U | Underline |
@@ -34,10 +35,13 @@ across restarts and shutdowns, and go away only when you close them.
 
 Drag the top bar to move a note and any edge to resize it.
 
-**✕ closes a note for good.** It won't come back at the next sign-in; the notes you
-leave open do. When you close the last one, Stickie stops starting at sign-in. A
-closed note with text is kept in `%LOCALAPPDATA%\Stickie\closed` (the newest 50), so you
-can recover one by moving its two files back to `notes`.
+**✕ closes a note.** It won't come back at the next sign-in; the notes you leave open
+do. When you close the last one, Stickie stops starting at sign-in.
+
+Closed by mistake? **Ctrl+Shift+T** (or **Reopen closed note** on the right-click menu)
+brings back the last closed note where it was, with its text and colour. Press it
+again to go further back. Stickie keeps the last 50 closed notes that had text; empty
+ones are deleted.
 
 Search for **Stickie** in the Start menu to bring your notes to the front, or to start
 a new note when none is open.
