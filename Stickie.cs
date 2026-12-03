@@ -14,7 +14,9 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("Stickie")]
 [assembly: System.Reflection.AssemblyProduct("Stickie")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0")]
 
 namespace Stickie
 {
@@ -63,14 +65,13 @@ namespace Stickie
 
     sealed class NoteForm : Form
     {
-        static readonly Color Frame = Color.FromArgb(0xF7, 0xE3, 0x7C);
-        static readonly Color Paper = Color.FromArgb(0xFF, 0xF8, 0xC6);
-        static readonly Color Ink = Color.FromArgb(0x2B, 0x26, 0x14);
-
         readonly NoteBox box;
-        readonly ToolButton pin, bold, italic, underline, strike, bullets;
+        readonly EdgePanel header, body;
+        readonly EdgeFlow toolbar;
+        readonly ToolButton palette, pin, close, bold, italic, underline, strike, bullets;
         readonly ToolTip tips = new ToolTip();
         readonly System.Windows.Forms.Timer saveTimer = new System.Windows.Forms.Timer();
+        Theme theme = Theme.All[0];
         bool loading;
 
         public NoteForm()
@@ -78,16 +79,15 @@ namespace Stickie
             Text = "Stickie";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
-            BackColor = Frame;
             Padding = new Padding(Ui.S(3));
             MinimumSize = new Size(Ui.S(180), Ui.S(140));
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
 
             // Body: the note itself.
-            var body = new EdgePanel { Dock = DockStyle.Fill, BackColor = Paper, Padding = new Padding(Ui.S(12), Ui.S(8), Ui.S(4), 0) };
+            body = new EdgePanel { Dock = DockStyle.Fill, Padding = new Padding(Ui.S(12), Ui.S(8), Ui.S(4), 0) };
             box = new NoteBox
             {
-                Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Paper, ForeColor = Ink,
+                Dock = DockStyle.Fill, BorderStyle = BorderStyle.None,
                 Font = new Font("Segoe UI", 11f), ScrollBars = RichTextBoxScrollBars.Vertical, DetectUrls = true,
             };
             box.Shortcut = HandleShortcut;
@@ -97,28 +97,32 @@ namespace Stickie
             box.ContextMenuStrip = BuildMenu();
             body.Controls.Add(box);
 
-            // Header: drag to move, pin on top, close.
-            var header = new EdgePanel { Dock = DockStyle.Top, Height = Ui.S(30), BackColor = Frame };
+            // Header: drag to move, colour, pin on top, close.
+            header = new EdgePanel { Dock = DockStyle.Top, Height = Ui.S(30) };
             header.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) DragWindow(); };
-            pin = new ToolButton("\uE718", Ui.Icons(9f), Frame) { Dock = DockStyle.Right, Width = Ui.S(34) };
+            palette = new ToolButton(Ui.Glyph(0xE790), Ui.Icons(9f)) { Dock = DockStyle.Right, Width = Ui.S(34) };
+            palette.Click += (s, e) => ShowColors();
+            tips.SetToolTip(palette, "Colour");
+            pin = new ToolButton(Ui.Glyph(0xE718), Ui.Icons(9f)) { Dock = DockStyle.Right, Width = Ui.S(34) };
             pin.Click += (s, e) => SetPinned(!TopMost);
-            var close = new ToolButton("\uE711", Ui.Icons(9f), Frame) { Dock = DockStyle.Right, Width = Ui.S(34) };
+            close = new ToolButton(Ui.Glyph(0xE711), Ui.Icons(9f)) { Dock = DockStyle.Right, Width = Ui.S(34) };
             close.Click += (s, e) => Close();
             tips.SetToolTip(close, "Close the note. It won't come back after a restart.");
+            header.Controls.Add(palette);
             header.Controls.Add(pin);
             header.Controls.Add(close);
 
             // Toolbar: formatting, like Windows Sticky Notes.
-            var toolbar = new EdgeFlow
+            toolbar = new EdgeFlow
             {
-                Dock = DockStyle.Bottom, Height = Ui.S(36), BackColor = Paper, WrapContents = false,
+                Dock = DockStyle.Bottom, Height = Ui.S(36), WrapContents = false,
                 Padding = new Padding(Ui.S(6), Ui.S(4), 0, Ui.S(4)),
             };
             bold = Format(toolbar, "B", FontStyle.Bold, "Bold (Ctrl+B)", Fx.Bold);
             italic = Format(toolbar, "I", FontStyle.Italic, "Italic (Ctrl+I)", Fx.Italic);
             underline = Format(toolbar, "U", FontStyle.Underline, "Underline (Ctrl+U)", Fx.Underline);
             strike = Format(toolbar, "S", FontStyle.Strikeout, "Strikethrough (Ctrl+T)", Fx.Strike);
-            bullets = new ToolButton("•", new Font("Segoe UI", 14f), Paper);
+            bullets = new ToolButton("•", new Font("Segoe UI", 14f));
             bullets.Click += (s, e) => ToggleBullets();
             tips.SetToolTip(bullets, "Bullets (Ctrl+Shift+L)");
             toolbar.Controls.Add(bullets);
@@ -133,12 +137,13 @@ namespace Stickie
             Move += (s, e) => ScheduleSave();
             Resize += (s, e) => ScheduleSave();
 
+            ApplyTheme(theme);
             LoadNote();
         }
 
         ToolButton Format(Control toolbar, string text, FontStyle style, string tip, uint effect)
         {
-            var button = new ToolButton(text, new Font("Segoe UI", 10.5f, style), Paper);
+            var button = new ToolButton(text, new Font("Segoe UI", 10.5f, style));
             button.Click += (s, e) => ToggleEffect(effect);
             tips.SetToolTip(button, tip);
             toolbar.Controls.Add(button);
@@ -196,10 +201,47 @@ namespace Stickie
         void SetPinned(bool on)
         {
             TopMost = on;
-            pin.Text = on ? "\uE840" : "\uE718";
+            pin.Text = Ui.Glyph(on ? 0xE840 : 0xE718);
             pin.Active = on;
             tips.SetToolTip(pin, on ? "Unpin (stop staying on top)" : "Keep on top of other windows");
             ScheduleSave();
+        }
+
+        void ShowColors()
+        {
+            var menu = new ContextMenuStrip();
+            foreach (var option in Theme.All)
+            {
+                var chosen = option;
+                var item = new ToolStripMenuItem(option.Name, Swatch(option)) { Checked = option == theme };
+                item.Click += (s, e) => { ApplyTheme(chosen); ScheduleSave(); };
+                menu.Items.Add(item);
+            }
+            menu.Closed += (s, e) => BeginInvoke(new Action(menu.Dispose));
+            menu.Show(palette, new Point(0, palette.Height));
+        }
+
+        static Image Swatch(Theme option)
+        {
+            var size = Ui.S(16);
+            var image = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(image))
+            {
+                using (var paper = new SolidBrush(option.Paper)) g.FillRectangle(paper, 0, 0, size - 1, size - 1);
+                using (var frame = new SolidBrush(option.Frame)) g.FillRectangle(frame, 0, 0, size - 1, size / 3);
+                using (var edge = new Pen(Color.FromArgb(90, 0, 0, 0))) g.DrawRectangle(edge, 0, 0, size - 1, size - 1);
+            }
+            return image;
+        }
+
+        void ApplyTheme(Theme next)
+        {
+            theme = next;
+            BackColor = header.BackColor = next.Frame;
+            body.BackColor = toolbar.BackColor = box.BackColor = next.Paper;
+            box.ForeColor = next.Ink;
+            foreach (var button in new[] { palette, pin, close }) button.SetColors(next.Frame, next.Hover, next.Active, next.Ink);
+            foreach (var button in new[] { bold, italic, underline, strike, bullets }) button.SetColors(next.Paper, next.Hover, next.Active, next.Ink);
         }
 
         void DragWindow()
@@ -231,10 +273,10 @@ namespace Stickie
                     }
                 }
                 box.ClearUndo();
-                var bounds = Store.ReadWindow();
-                var pinned = bounds != null && bounds.Item2;
-                Bounds = bounds != null && IsOnScreen(bounds.Item1) ? bounds.Item1 : DefaultBounds();
-                SetPinned(pinned);
+                var saved = Store.ReadWindow();
+                Bounds = saved != null && IsOnScreen(saved.Bounds) ? saved.Bounds : DefaultBounds();
+                SetPinned(saved != null && saved.Pinned);
+                ApplyTheme(Theme.Named(saved != null ? saved.Color : null));
             }
             catch (Exception)
             {
@@ -276,7 +318,7 @@ namespace Stickie
                 Store.Write(Store.NotePath, box.Rtf);
                 var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
                 Store.Write(Store.WindowPath, string.Format(CultureInfo.InvariantCulture,
-                    "{0},{1},{2},{3},{4}", b.X, b.Y, b.Width, b.Height, TopMost ? 1 : 0));
+                    "{0},{1},{2},{3},{4},{5}", b.X, b.Y, b.Width, b.Height, TopMost ? 1 : 0, theme.Name));
             }
             catch (Exception) { }
         }
@@ -384,14 +426,11 @@ namespace Stickie
 
     sealed class ToolButton : Label
     {
-        static readonly Color HoverColor = Color.FromArgb(0xEE, 0xDB, 0x86);
-        static readonly Color ActiveColor = Color.FromArgb(0xE5, 0xCD, 0x62);
-        readonly Color normal;
+        Color normal, hoverColor, activeColor;
         bool active, hover;
 
-        public ToolButton(string text, Font font, Color background)
+        public ToolButton(string text, Font font)
         {
-            normal = background;
             Text = text;
             Font = font;
             AutoSize = false;
@@ -400,8 +439,15 @@ namespace Stickie
             TextAlign = ContentAlignment.MiddleCenter;
             UseMnemonic = false;
             Cursor = Cursors.Hand;
-            ForeColor = Color.FromArgb(0x2B, 0x26, 0x14);
-            BackColor = normal;
+        }
+
+        public void SetColors(Color background, Color hover, Color pressed, Color ink)
+        {
+            normal = background;
+            hoverColor = hover;
+            activeColor = pressed;
+            ForeColor = ink;
+            Repaint();
         }
 
         public bool Active
@@ -410,7 +456,7 @@ namespace Stickie
             set { active = value; Repaint(); }
         }
 
-        void Repaint() { BackColor = hover ? HoverColor : active ? ActiveColor : normal; }
+        void Repaint() { BackColor = hover ? hoverColor : active ? activeColor : normal; }
 
         protected override void OnMouseEnter(EventArgs e) { hover = true; Repaint(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = false; Repaint(); base.OnMouseLeave(e); }
@@ -493,7 +539,8 @@ namespace Stickie
             else File.Move(temp, path);
         }
 
-        public static Tuple<Rectangle, bool> ReadWindow()
+        /// <summary>window.txt: x,y,width,height,pinned,colour. Older files without the colour are yellow.</summary>
+        public static SavedWindow ReadWindow()
         {
             if (!File.Exists(WindowPath)) return null;
             var parts = File.ReadAllText(WindowPath).Trim().Split(',');
@@ -501,8 +548,57 @@ namespace Stickie
             var n = new int[5];
             for (var i = 0; i < parts.Length && i < 5; i++)
                 if (!int.TryParse(parts[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out n[i])) return null;
-            return Tuple.Create(new Rectangle(n[0], n[1], n[2], n[3]), n[4] == 1);
+            return new SavedWindow
+            {
+                Bounds = new Rectangle(n[0], n[1], n[2], n[3]),
+                Pinned = n[4] == 1,
+                Color = parts.Length > 5 ? parts[5] : null,
+            };
         }
+    }
+
+    sealed class SavedWindow
+    {
+        public Rectangle Bounds;
+        public bool Pinned;
+        public string Color;
+    }
+
+    /// <summary>A note colour: the header and frame, the paper, the text, and the button states.</summary>
+    sealed class Theme
+    {
+        public static readonly Theme[] All =
+        {
+            new Theme("Yellow", 0xF7E37C, 0xFFF8C6, 0x2B2614, 0xEEDB86, 0xE5CD62),
+            new Theme("Green", 0xBFE3AC, 0xE6F5DD, 0x1F2B19, 0xCDE8BE, 0xAFD898),
+            new Theme("Pink", 0xF5BCD3, 0xFDE4EF, 0x3A1F2B, 0xF1CADB, 0xEBABC6),
+            new Theme("Purple", 0xD6C6F1, 0xEEE6FC, 0x2A2238, 0xDED2F4, 0xC9B6EE),
+            new Theme("Blue", 0xB3D6F3, 0xDFEFFC, 0x18293A, 0xC6E0F6, 0xA6CDEF),
+            new Theme("Gray", 0xD9D9D9, 0xF2F2F2, 0x262626, 0xE1E1E1, 0xCBCBCB),
+            new Theme("Charcoal", 0x3B3B3B, 0x4A4A4A, 0xEDEDED, 0x5A5A5A, 0x676767),
+        };
+
+        public readonly string Name;
+        public readonly Color Frame, Paper, Ink, Hover, Active;
+
+        Theme(string name, int frame, int paper, int ink, int hover, int active)
+        {
+            Name = name;
+            Frame = Rgb(frame);
+            Paper = Rgb(paper);
+            Ink = Rgb(ink);
+            Hover = Rgb(hover);
+            Active = Rgb(active);
+        }
+
+        public static Theme Named(string name)
+        {
+            foreach (var theme in All)
+                if (string.Equals(theme.Name, name, StringComparison.OrdinalIgnoreCase)) return theme;
+            return All[0];
+        }
+
+        static Color Rgb(int value) { return Color.FromArgb((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF); }
     }
 
     static class Startup
@@ -566,6 +662,9 @@ namespace Stickie
         public static int S(int value) { return (int)Math.Round(value * Factor); }
 
         public static Font Icons(float points) { return new Font("Segoe MDL2 Assets", points); }
+
+        /// <summary>A Segoe MDL2 Assets icon by its code point.</summary>
+        public static string Glyph(int codePoint) { return ((char)codePoint).ToString(); }
     }
 
     static class Native
