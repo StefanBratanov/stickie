@@ -124,12 +124,18 @@ namespace Stickie
             note.BringNoteToFront();
         }
 
-        /// <summary>Brings back the most recently closed note, where it was and as it was.</summary>
-        public void ReopenClosed()
+        /// <summary>Brings back the most recently closed note (Ctrl+Shift+T).</summary>
+        public void ReopenLatest()
         {
-            var id = Store.ReopenLatest();
-            if (id == null) { System.Media.SystemSounds.Beep.Play(); return; }
-            if (open.Any(note => note.Id == id)) return;
+            var id = Store.LatestClosed();
+            if (id == null) System.Media.SystemSounds.Beep.Play();
+            else Reopen(id);
+        }
+
+        /// <summary>Brings back a closed note, where it was and as it was.</summary>
+        public void Reopen(string id)
+        {
+            if (open.Any(note => note.Id == id) || !Store.Reopen(id)) return;
             var reopened = new NoteForm(this, id, null);
             Add(reopened);
             reopened.BringNoteToFront();
@@ -165,7 +171,7 @@ namespace Stickie
         readonly NoteBox box;
         readonly EdgePanel header, body;
         readonly EdgeFlow toolbar;
-        readonly ToolButton add, palette, pin, close, bold, italic, underline, strike, bullets;
+        readonly ToolButton add, history, palette, pin, close, bold, italic, underline, strike, bullets;
         readonly ToolTip tips = new ToolTip();
         readonly System.Windows.Forms.Timer saveTimer = new System.Windows.Forms.Timer();
         Theme theme = Theme.All[0];
@@ -201,13 +207,16 @@ namespace Stickie
             header.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) DragWindow(); };
             add = HeaderButton(0xE710, DockStyle.Left, "New note (Ctrl+N)");
             add.Click += (s, e) => notes.NewNote(this);
+            history = HeaderButton(0xE81C, DockStyle.Right, "Closed notes (Ctrl+Shift+T reopens the last one)");
+            history.Click += (s, e) => new HistoryPopup(theme, Store.Closed(), notes.Reopen).ShowUnder(this, header);
             palette = HeaderButton(0xE790, DockStyle.Right, "Colour");
-            palette.Click += (s, e) => ShowColors();
+            palette.Click += (s, e) => new ColorPopup(theme, chosen => { ApplyTheme(chosen); ScheduleSave(); }).ShowUnder(this, header);
             pin = HeaderButton(0xE718, DockStyle.Right, null);
             pin.Click += (s, e) => SetPinned(!TopMost);
             close = HeaderButton(0xE711, DockStyle.Right, "Close the note. It won't come back after a restart.");
             close.Click += (s, e) => Close();
             header.Controls.Add(add);
+            header.Controls.Add(history);
             header.Controls.Add(palette);
             header.Controls.Add(pin);
             header.Controls.Add(close);
@@ -267,7 +276,7 @@ namespace Stickie
             menu.Items.Add("Select all", null, (s, e) => box.SelectAll());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("New note", null, (s, e) => notes.NewNote(this)) { ShortcutKeyDisplayString = "Ctrl+N" });
-            var reopen = new ToolStripMenuItem("Reopen closed note", null, (s, e) => notes.ReopenClosed())
+            var reopen = new ToolStripMenuItem("Reopen last closed note", null, (s, e) => notes.ReopenLatest())
             {
                 ShortcutKeyDisplayString = "Ctrl+Shift+T",
             };
@@ -286,7 +295,7 @@ namespace Stickie
                 case Keys.Control | Keys.T: ToggleEffect(Fx.Strike); return true;
                 case Keys.Control | Keys.Shift | Keys.L: ToggleBullets(); return true;
                 case Keys.Control | Keys.N: notes.NewNote(this); return true;
-                case Keys.Control | Keys.Shift | Keys.T: notes.ReopenClosed(); return true;
+                case Keys.Control | Keys.Shift | Keys.T: notes.ReopenLatest(); return true;
                 default: return false;
             }
         }
@@ -324,18 +333,6 @@ namespace Stickie
             ScheduleSave();
         }
 
-        void ShowColors()
-        {
-            var popup = new ColorPopup(theme, chosen => { ApplyTheme(chosen); ScheduleSave(); });
-            // Centred under the header, kept on screen.
-            var area = Screen.FromControl(this).WorkingArea;
-            var x = Math.Max(area.Left, Math.Min(Left + (Width - popup.Width) / 2, area.Right - popup.Width));
-            var y = palette.PointToScreen(new Point(0, palette.Height)).Y + Ui.S(4);
-            if (y + popup.Height > area.Bottom) y = palette.PointToScreen(Point.Empty).Y - popup.Height - Ui.S(4);
-            popup.Location = new Point(x, y);
-            popup.Show(this);
-            popup.Activate();
-        }
 
         void ApplyTheme(Theme next)
         {
@@ -343,7 +340,7 @@ namespace Stickie
             BackColor = header.BackColor = next.Frame;
             body.BackColor = toolbar.BackColor = box.BackColor = next.Paper;
             box.ForeColor = next.Ink;
-            foreach (var button in new[] { add, palette, pin, close }) button.SetColors(next.Frame, next.Hover, next.Active, next.Ink);
+            foreach (var button in new[] { add, history, palette, pin, close }) button.SetColors(next.Frame, next.Hover, next.Active, next.Ink);
             foreach (var button in new[] { bold, italic, underline, strike, bullets }) button.SetColors(next.Paper, next.Hover, next.Active, next.Ink);
         }
 
@@ -485,21 +482,15 @@ namespace Stickie
         }
     }
 
-    /// <summary>The colour picker: a row of round swatches under the palette button.</summary>
-    sealed class ColorPopup : Form
+    /// <summary>A small panel that opens under a note's header and closes when you click elsewhere or press Esc.</summary>
+    abstract class Popup : Form
     {
-        readonly Theme current;
-        readonly Action<Theme> pick;
-        readonly int size = Ui.S(26), gap = Ui.S(10), pad = Ui.S(12), labelHeight = Ui.S(22);
-        readonly Font labelFont = new Font("Segoe UI", 9f);
-        readonly Font checkFont = Ui.Icons(10f);
-        int hover = -1;
+        protected readonly Theme Current;
         bool closing;
 
-        public ColorPopup(Theme current, Action<Theme> pick)
+        protected Popup(Theme current)
         {
-            this.current = current;
-            this.pick = pick;
+            Current = current;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -507,6 +498,80 @@ namespace Stickie
             KeyPreview = true;
             DoubleBuffered = true;
             BackColor = current.Paper;
+        }
+
+        /// <summary>Shows the popup centred under the note's header, kept on screen.</summary>
+        public void ShowUnder(Form note, Control header)
+        {
+            var area = Screen.FromControl(note).WorkingArea;
+            var x = Math.Max(area.Left, Math.Min(note.Left + (note.Width - Width) / 2, area.Right - Width));
+            var y = header.PointToScreen(new Point(0, header.Height)).Y + Ui.S(4);
+            if (y + Height > area.Bottom) y = Math.Max(area.Top, header.PointToScreen(Point.Empty).Y - Height - Ui.S(4));
+            Location = new Point(x, y);
+            Show(note);
+            Activate();
+        }
+
+        protected void PaintBorder(Graphics g)
+        {
+            using (var border = new Pen(Color.FromArgb(50, Current.Ink))) g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+        }
+
+        protected void Dismiss()
+        {
+            if (closing || IsDisposed) return;
+            closing = true;
+            Close(); // a form shown with Show() disposes itself on Close
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) Dismiss();
+            base.OnKeyDown(e);
+        }
+
+        // Clicking anywhere else closes the popup.
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (!closing && IsHandleCreated) BeginInvoke(new Action(Dismiss));
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            closing = true;
+            base.OnFormClosed(e);
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Ui.RoundCorners(this, 3); // DWMWCP_ROUNDSMALL
+        }
+    }
+
+    /// <summary>The colour picker: a row of round swatches, the current one checked, the name underneath.</summary>
+    sealed class ColorPopup : Popup
+    {
+        readonly Action<Theme> pick;
+        readonly int size = Ui.S(26), gap = Ui.S(10), pad = Ui.S(12), labelHeight = Ui.S(22);
+        readonly Font labelFont = new Font("Segoe UI", 9f);
+        readonly Font checkFont = Ui.Icons(10f);
+        int hover = -1;
+
+        public ColorPopup(Theme current, Action<Theme> pick) : base(current)
+        {
+            this.pick = pick;
             var count = Theme.All.Length;
             ClientSize = new Size(pad * 2 + count * size + (count - 1) * gap, pad + size + labelHeight + Ui.S(4));
         }
@@ -517,28 +582,28 @@ namespace Stickie
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var border = new Pen(Color.FromArgb(50, current.Ink))) g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+            PaintBorder(g);
 
             for (var i = 0; i < Theme.All.Length; i++)
             {
                 var option = Theme.All[i];
                 var circle = Swatch(i);
-                if (i == hover || option == current)
+                if (i == hover || option == Current)
                 {
                     var ring = Rectangle.Inflate(circle, Ui.S(3), Ui.S(3));
-                    var alpha = option == current ? 200 : 110;
-                    using (var pen = new Pen(Color.FromArgb(alpha, current.Ink), Math.Max(1.5f, Ui.Factor * 1.5f))) g.DrawEllipse(pen, ring);
+                    var alpha = option == Current ? 200 : 110;
+                    using (var pen = new Pen(Color.FromArgb(alpha, Current.Ink), Math.Max(1.5f, Ui.Factor * 1.5f))) g.DrawEllipse(pen, ring);
                 }
                 using (var fill = new SolidBrush(option.Frame)) g.FillEllipse(fill, circle);
                 using (var edge = new Pen(Color.FromArgb(45, 0, 0, 0))) g.DrawEllipse(edge, circle);
-                if (option == current)
+                if (option == Current)
                     TextRenderer.DrawText(g, Ui.Glyph(0xE73E), checkFont, circle, option.Ink,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
 
-            var name = (hover >= 0 ? Theme.All[hover] : current).Name;
+            var name = (hover >= 0 ? Theme.All[hover] : Current).Name;
             var label = new Rectangle(0, pad + size + Ui.S(2), Width, labelHeight);
-            TextRenderer.DrawText(g, name, labelFont, label, Color.FromArgb(200, current.Ink),
+            TextRenderer.DrawText(g, name, labelFont, label, Color.FromArgb(200, Current.Ink),
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
 
@@ -570,48 +635,129 @@ namespace Stickie
             base.OnMouseClick(e);
         }
 
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Escape) Dismiss();
-            base.OnKeyDown(e);
-        }
-
-        // Clicking anywhere else closes the picker.
-        protected override void OnDeactivate(EventArgs e)
-        {
-            base.OnDeactivate(e);
-            if (!closing && IsHandleCreated) BeginInvoke(new Action(Dismiss));
-        }
-
-        void Dismiss()
-        {
-            if (closing || IsDisposed) return;
-            closing = true;
-            Close(); // a form shown with Show() disposes itself on Close
-        }
-
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            closing = true;
             base.OnFormClosed(e);
             labelFont.Dispose();
             checkFont.Dispose();
         }
+    }
 
-        protected override CreateParams CreateParams
+    /// <summary>Closed notes, newest first: each with its colour, first line, a preview and when it was closed.</summary>
+    sealed class HistoryPopup : Popup
+    {
+        const int MaxRows = 8;
+        readonly List<ClosedNote> rows;
+        readonly int total;
+        readonly Action<string> reopen;
+        readonly int pad = Ui.S(8), titleHeight = Ui.S(30), rowHeight = Ui.S(52), footerHeight = Ui.S(26);
+        readonly Font headingFont = new Font("Segoe UI Semibold", 9.5f);
+        readonly Font titleFont = new Font("Segoe UI Semibold", 9.5f);
+        readonly Font textFont = new Font("Segoe UI", 9f);
+        readonly Font smallFont = new Font("Segoe UI", 8.5f);
+        int hover = -1;
+
+        public HistoryPopup(Theme current, List<ClosedNote> closed, Action<string> reopen) : base(current)
         {
-            get
-            {
-                var cp = base.CreateParams;
-                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
-                return cp;
-            }
+            this.reopen = reopen;
+            total = closed.Count;
+            rows = closed.Take(MaxRows).ToList();
+            var body = rows.Count == 0 ? Ui.S(56) : rows.Count * rowHeight;
+            var footer = total > rows.Count ? footerHeight : 0;
+            ClientSize = new Size(Ui.S(300), titleHeight + body + footer + pad);
         }
 
-        protected override void OnHandleCreated(EventArgs e)
+        Rectangle Row(int i) { return new Rectangle(pad, titleHeight + i * rowHeight, Width - pad * 2, rowHeight); }
+
+        protected override void OnPaint(PaintEventArgs e)
         {
-            base.OnHandleCreated(e);
-            Ui.RoundCorners(this, 3); // DWMWCP_ROUNDSMALL
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            PaintBorder(g);
+            var ink = Current.Ink;
+            var left = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+
+            TextRenderer.DrawText(g, "Closed notes", headingFont, new Rectangle(pad + Ui.S(8), 0, Width, titleHeight), ink, left);
+
+            if (rows.Count == 0)
+            {
+                TextRenderer.DrawText(g, "Notes you close show up here.", textFont,
+                    new Rectangle(0, titleHeight, Width, Ui.S(48)), Color.FromArgb(160, ink),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                return;
+            }
+
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var note = rows[i];
+                var row = Row(i);
+                if (i == hover)
+                    using (var fill = new SolidBrush(Current.Hover))
+                    using (var path = Ui.RoundedRect(row, Ui.S(6))) g.FillPath(fill, path);
+
+                // A small picture of the note in its own colour.
+                var chip = new Rectangle(row.X + Ui.S(8), row.Y + (row.Height - Ui.S(30)) / 2, Ui.S(26), Ui.S(30));
+                using (var path = Ui.RoundedRect(chip, Ui.S(4)))
+                {
+                    using (var paper = new SolidBrush(note.Theme.Paper)) g.FillPath(paper, path);
+                    g.SetClip(path);
+                    using (var frame = new SolidBrush(note.Theme.Frame)) g.FillRectangle(frame, chip.X, chip.Y, chip.Width, Ui.S(8));
+                    g.ResetClip();
+                    using (var edge = new Pen(Color.FromArgb(50, 0, 0, 0))) g.DrawPath(edge, path);
+                }
+
+                var textLeft = chip.Right + Ui.S(10);
+                var when = Ui.Ago(note.ClosedAt);
+                var whenWidth = TextRenderer.MeasureText(when, smallFont).Width;
+                var top = new Rectangle(textLeft, row.Y + Ui.S(7), row.Right - textLeft - whenWidth - Ui.S(10), Ui.S(20));
+                TextRenderer.DrawText(g, note.Title, titleFont, top, ink, left);
+                TextRenderer.DrawText(g, when, smallFont, new Rectangle(row.Right - whenWidth - Ui.S(6), top.Y, whenWidth, top.Height),
+                    Color.FromArgb(140, ink), TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                var preview = note.Preview.Length > 0 ? note.Preview : "No more text";
+                TextRenderer.DrawText(g, preview, textFont,
+                    new Rectangle(textLeft, top.Bottom, row.Right - textLeft - Ui.S(6), Ui.S(20)), Color.FromArgb(160, ink), left);
+            }
+
+            if (total > rows.Count)
+                TextRenderer.DrawText(g, string.Format("{0} older notes not shown", total - rows.Count), smallFont,
+                    new Rectangle(0, titleHeight + rows.Count * rowHeight, Width, footerHeight), Color.FromArgb(140, ink),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        int RowAt(Point p)
+        {
+            for (var i = 0; i < rows.Count; i++) if (Row(i).Contains(p)) return i;
+            return -1;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            var at = RowAt(e.Location);
+            if (at != hover) { hover = at; Cursor = at >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hover = -1;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            var at = RowAt(e.Location);
+            if (at >= 0) { Dismiss(); reopen(rows[at].Id); }
+            base.OnMouseClick(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            base.OnFormClosed(e);
+            headingFont.Dispose();
+            titleFont.Dispose();
+            textFont.Dispose();
+            smallFont.Dispose();
         }
     }
 
@@ -866,31 +1012,61 @@ namespace Stickie
             return Directory.GetFiles(ClosedDir, "*.rtf").OrderByDescending(File.GetLastWriteTimeUtc);
         }
 
+        /// <summary>The closed notes for the history list, most recently closed first.</summary>
+        public static List<ClosedNote> Closed()
+        {
+            var list = new List<ClosedNote>();
+            using (var reader = new RichTextBox())
+            {
+                foreach (var path in ClosedNotes())
+                {
+                    var text = "";
+                    try { reader.Rtf = File.ReadAllText(path); text = reader.Text; }
+                    catch (Exception) { }
+                    var lines = text.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0).ToList();
+                    var saved = ReadWindowFile(Path.ChangeExtension(path, ".txt"));
+                    list.Add(new ClosedNote
+                    {
+                        Id = Path.GetFileNameWithoutExtension(path),
+                        Title = lines.Count > 0 ? lines[0] : "Empty note",
+                        Preview = string.Join("  ·  ", lines.Skip(1).Take(4)),
+                        ClosedAt = File.GetLastWriteTime(path),
+                        Theme = Theme.Named(saved != null ? saved.Color : null),
+                    });
+                }
+            }
+            return list;
+        }
+
         public static bool HasClosed() { return ClosedNotes().Any(); }
 
-        /// <summary>Moves the most recently closed note back to notes\ and returns its id, or null when there is none.</summary>
-        public static string ReopenLatest()
+        /// <summary>The id of the most recently closed note, or null when there is none.</summary>
+        public static string LatestClosed()
+        {
+            var latest = ClosedNotes().FirstOrDefault();
+            return latest == null ? null : Path.GetFileNameWithoutExtension(latest);
+        }
+
+        /// <summary>Moves a closed note back to notes\. False when it is gone.</summary>
+        public static bool Reopen(string id)
         {
             try
             {
-                var latest = ClosedNotes().FirstOrDefault();
-                if (latest == null) return null;
-                var id = Path.GetFileNameWithoutExtension(latest);
+                var source = Path.Combine(ClosedDir, id + ".rtf");
+                if (!File.Exists(source)) return false;
                 Directory.CreateDirectory(NotesDir);
-                foreach (var extension in new[] { ".rtf", ".txt" })
-                {
-                    var source = Path.ChangeExtension(latest, extension);
-                    var target = extension == ".rtf" ? RtfPath(id) : WindowPath(id);
-                    if (File.Exists(source) && !File.Exists(target)) File.Move(source, target);
-                }
-                return id;
+                if (!File.Exists(RtfPath(id))) File.Move(source, RtfPath(id));
+                var window = Path.ChangeExtension(source, ".txt");
+                if (File.Exists(window) && !File.Exists(WindowPath(id))) File.Move(window, WindowPath(id));
+                return true;
             }
-            catch (Exception) { return null; }
+            catch (Exception) { return false; }
         }
 
-        public static SavedWindow ReadWindow(string id)
+        public static SavedWindow ReadWindow(string id) { return ReadWindowFile(WindowPath(id)); }
+
+        static SavedWindow ReadWindowFile(string path)
         {
-            var path = WindowPath(id);
             if (!File.Exists(path)) return null;
             var parts = File.ReadAllText(path).Trim().Split(',');
             if (parts.Length < 4) return null;
@@ -904,6 +1080,13 @@ namespace Stickie
                 Color = parts.Length > 5 ? parts[5] : null,
             };
         }
+    }
+
+    sealed class ClosedNote
+    {
+        public string Id, Title, Preview;
+        public DateTime ClosedAt;
+        public Theme Theme;
     }
 
     sealed class SavedWindow
@@ -1014,6 +1197,30 @@ namespace Stickie
 
         /// <summary>A Segoe MDL2 Assets icon by its code point.</summary>
         public static string Glyph(int codePoint) { return ((char)codePoint).ToString(); }
+
+        public static GraphicsPath RoundedRect(Rectangle r, int radius)
+        {
+            var d = radius * 2;
+            var path = new GraphicsPath();
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d - 1, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d - 1, r.Bottom - d - 1, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d - 1, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        /// <summary>"Just now", "5 min ago", "14:32" today, "Yesterday", or "28 Nov".</summary>
+        public static string Ago(DateTime when)
+        {
+            var now = DateTime.Now;
+            var minutes = (int)(now - when).TotalMinutes;
+            if (minutes < 1) return "Just now";
+            if (minutes < 60) return minutes + " min ago";
+            if (when.Date == now.Date) return when.ToString("HH:mm", CultureInfo.InvariantCulture);
+            if (when.Date == now.Date.AddDays(-1)) return "Yesterday";
+            return when.ToString(when.Year == now.Year ? "d MMM" : "d MMM yyyy", CultureInfo.InvariantCulture);
+        }
 
         /// <summary>Windows 11 rounded corners; older Windows ignores it.</summary>
         public static void RoundCorners(Form form, int preference)

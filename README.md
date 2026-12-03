@@ -16,10 +16,11 @@ across restarts and shutdowns, and go away only when you close them.
   charcoal.
 - **Stays put.** Each note's position, size and colour are saved. After a restart or
   shutdown your open notes come back at sign-in.
+- **Closed notes** come back from a list with previews.
 - **Pin** keeps a note on top of other windows.
 - **Plain paste.** Text pasted from a web page or email takes the note's font. Links
   are clickable.
-- **Small.** One 40 KB exe and no installer. It uses the .NET Framework that ships
+- **Small.** One 45 KB exe and no installer. It uses the .NET Framework that ships
   with Windows.
 
 | Shortcut | Action |
@@ -38,10 +39,13 @@ Drag the top bar to move a note and any edge to resize it.
 **✕ closes a note.** It won't come back at the next sign-in; the notes you leave open
 do. When you close the last one, Stickie stops starting at sign-in.
 
-Closed by mistake? **Ctrl+Shift+T** (or **Reopen closed note** on the right-click menu)
-brings back the last closed note where it was, with its text and colour. Press it
-again to go further back. Stickie keeps the last 50 closed notes that had text; empty
-ones are deleted.
+Closed one by mistake? The **Closed notes** button (the clock next to the palette)
+lists the notes you closed, newest first, each with its colour, first line and when you
+closed it. Click one to bring it back where it was. **Ctrl+Shift+T** reopens the last
+one straight away. Stickie keeps the last 50 closed notes that had text; empty ones are
+deleted.
+
+<img src="docs/closed-notes.png" alt="The Closed notes list open under a yellow note, showing four closed notes with previews" width="100%">
 
 Search for **Stickie** in the Start menu to bring your notes to the front, or to start
 a new note when none is open.
