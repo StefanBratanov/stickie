@@ -1,11 +1,13 @@
-// Stickie: one sticky note that stays on the desktop across restarts until you close it.
+// Stickie: sticky notes that stay on the desktop across restarts until you close them.
 // Build: build.cmd (uses the C# compiler that ships with Windows, no SDK needed).
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -14,25 +16,33 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("Stickie")]
 [assembly: System.Reflection.AssemblyProduct("Stickie")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.1.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0")]
+[assembly: System.Reflection.AssemblyVersion("0.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.2.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.2.0")]
 
 namespace Stickie
 {
     static class Program
     {
+        const string MutexName = "Local\\Stickie.Single";
         const string ShowEventName = "Local\\Stickie.Show";
+        const string ExitEventName = "Local\\Stickie.Exit";
 
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--exit")
+            {
+                ExitRunning();
+                return;
+            }
+
             bool first;
-            using (var mutex = new Mutex(true, "Local\\Stickie.Single", out first))
+            using (var mutex = new Mutex(true, MutexName, out first))
             {
                 if (!first)
                 {
-                    // Already running: bring the note to the front instead of opening a second one.
+                    // Already running: bring the notes to the front instead of opening them twice.
                     EventWaitHandle running;
                     if (EventWaitHandle.TryOpenExisting(ShowEventName, out running)) { running.Set(); running.Dispose(); }
                     return;
@@ -43,13 +53,21 @@ namespace Stickie
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
-                var form = new NoteForm();
+                var notes = new Notes();
+                var ui = SynchronizationContext.Current;
                 var show = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+                var quit = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventName);
                 var listener = new Thread(() =>
                 {
-                    while (show.WaitOne())
+                    while (true)
                     {
-                        try { form.BeginInvoke(new Action(form.BringNoteToFront)); } catch (Exception) { return; }
+                        var signal = WaitHandle.WaitAny(new WaitHandle[] { show, quit });
+                        try
+                        {
+                            if (signal == 0) ui.Post(state => notes.BringAllToFront(), null);
+                            else ui.Post(state => notes.Quit(), null);
+                        }
+                        catch (Exception) { return; }
                     }
                 });
                 listener.IsBackground = true;
@@ -57,25 +75,94 @@ namespace Stickie
 
                 Startup.Enable();
                 Startup.EnsureStartMenuShortcut();
-                Application.Run(form);
+                Application.Run(notes);
                 GC.KeepAlive(mutex);
             }
+        }
+
+        /// <summary>Stickie.exe --exit: quits the running Stickie with every note kept, and waits until it has.</summary>
+        static void ExitRunning()
+        {
+            EventWaitHandle quit;
+            if (!EventWaitHandle.TryOpenExisting(ExitEventName, out quit)) return;
+            using (quit) quit.Set();
+            using (var mutex = new Mutex(false, MutexName))
+            {
+                try { if (mutex.WaitOne(10000)) mutex.ReleaseMutex(); }
+                catch (AbandonedMutexException) { mutex.ReleaseMutex(); }
+            }
+        }
+    }
+
+    /// <summary>The open notes. The app runs while at least one is open.</summary>
+    sealed class Notes : ApplicationContext
+    {
+        readonly List<NoteForm> open = new List<NoteForm>();
+
+        public Notes()
+        {
+            var ids = Store.OpenIds();
+            if (ids.Count == 0) ids.Add(Store.NewId());
+            foreach (var id in ids) Add(new NoteForm(this, id, null));
+        }
+
+        void Add(NoteForm note)
+        {
+            open.Add(note);
+            note.FormClosed += (s, e) =>
+            {
+                open.Remove(note);
+                if (open.Count == 0) ExitThread();
+            };
+            note.Show();
+        }
+
+        public void NewNote(NoteForm from)
+        {
+            var note = new NoteForm(this, Store.NewId(), from);
+            Add(note);
+            note.BringNoteToFront();
+        }
+
+        public void BringAllToFront()
+        {
+            foreach (var note in open.ToArray()) note.BringNoteToFront();
+        }
+
+        /// <summary>True while quitting with --exit: the notes close but stay open for the next start.</summary>
+        public bool Quitting { get; private set; }
+
+        public void Quit()
+        {
+            Quitting = true;
+            foreach (var note in open.ToArray()) note.Close();
+        }
+
+        /// <summary>You closed a note: it leaves the startup set. Closing the last one also stops Stickie starting at sign-in.</summary>
+        public void ClosedByUser(NoteForm note, bool empty)
+        {
+            Store.Retire(note.Id, empty);
+            if (open.Count == 1 && open[0] == note) Startup.Disable();
         }
     }
 
     sealed class NoteForm : Form
     {
+        public readonly string Id;
+        readonly Notes notes;
         readonly NoteBox box;
         readonly EdgePanel header, body;
         readonly EdgeFlow toolbar;
-        readonly ToolButton palette, pin, close, bold, italic, underline, strike, bullets;
+        readonly ToolButton add, palette, pin, close, bold, italic, underline, strike, bullets;
         readonly ToolTip tips = new ToolTip();
         readonly System.Windows.Forms.Timer saveTimer = new System.Windows.Forms.Timer();
         Theme theme = Theme.All[0];
         bool loading;
 
-        public NoteForm()
+        public NoteForm(Notes notes, string id, NoteForm from)
         {
+            this.notes = notes;
+            Id = id;
             Text = "Stickie";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -97,17 +184,18 @@ namespace Stickie
             box.ContextMenuStrip = BuildMenu();
             body.Controls.Add(box);
 
-            // Header: drag to move, colour, pin on top, close.
+            // Header: new note on the left; drag to move; colour, pin on top and close on the right.
             header = new EdgePanel { Dock = DockStyle.Top, Height = Ui.S(30) };
             header.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) DragWindow(); };
-            palette = new ToolButton(Ui.Glyph(0xE790), Ui.Icons(9f)) { Dock = DockStyle.Right, Width = Ui.S(34) };
+            add = HeaderButton(0xE710, DockStyle.Left, "New note (Ctrl+N)");
+            add.Click += (s, e) => notes.NewNote(this);
+            palette = HeaderButton(0xE790, DockStyle.Right, "Colour");
             palette.Click += (s, e) => ShowColors();
-            tips.SetToolTip(palette, "Colour");
-            pin = new ToolButton(Ui.Glyph(0xE718), Ui.Icons(9f)) { Dock = DockStyle.Right, Width = Ui.S(34) };
+            pin = HeaderButton(0xE718, DockStyle.Right, null);
             pin.Click += (s, e) => SetPinned(!TopMost);
-            close = new ToolButton(Ui.Glyph(0xE711), Ui.Icons(9f)) { Dock = DockStyle.Right, Width = Ui.S(34) };
+            close = HeaderButton(0xE711, DockStyle.Right, "Close the note. It won't come back after a restart.");
             close.Click += (s, e) => Close();
-            tips.SetToolTip(close, "Close the note. It won't come back after a restart.");
+            header.Controls.Add(add);
             header.Controls.Add(palette);
             header.Controls.Add(pin);
             header.Controls.Add(close);
@@ -137,8 +225,15 @@ namespace Stickie
             Move += (s, e) => ScheduleSave();
             Resize += (s, e) => ScheduleSave();
 
-            ApplyTheme(theme);
-            LoadNote();
+            ApplyTheme(from != null ? from.theme : theme);
+            if (!LoadNote()) PlaceNew(from);
+        }
+
+        ToolButton HeaderButton(int glyph, DockStyle dock, string tip)
+        {
+            var button = new ToolButton(Ui.Glyph(glyph), Ui.Icons(9f)) { Dock = dock, Width = Ui.S(34) };
+            if (tip != null) tips.SetToolTip(button, tip);
+            return button;
         }
 
         ToolButton Format(Control toolbar, string text, FontStyle style, string tip, uint effect)
@@ -158,6 +253,8 @@ namespace Stickie
             menu.Items.Add("Paste", null, (s, e) => box.PastePlain());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Select all", null, (s, e) => box.SelectAll());
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("New note", null, (s, e) => notes.NewNote(this));
             return menu;
         }
 
@@ -170,6 +267,7 @@ namespace Stickie
                 case Keys.Control | Keys.U: ToggleEffect(Fx.Underline); return true;
                 case Keys.Control | Keys.T: ToggleEffect(Fx.Strike); return true;
                 case Keys.Control | Keys.Shift | Keys.L: ToggleBullets(); return true;
+                case Keys.Control | Keys.N: notes.NewNote(this); return true;
                 default: return false;
             }
         }
@@ -209,29 +307,15 @@ namespace Stickie
 
         void ShowColors()
         {
-            var menu = new ContextMenuStrip();
-            foreach (var option in Theme.All)
-            {
-                var chosen = option;
-                var item = new ToolStripMenuItem(option.Name, Swatch(option)) { Checked = option == theme };
-                item.Click += (s, e) => { ApplyTheme(chosen); ScheduleSave(); };
-                menu.Items.Add(item);
-            }
-            menu.Closed += (s, e) => BeginInvoke(new Action(menu.Dispose));
-            menu.Show(palette, new Point(0, palette.Height));
-        }
-
-        static Image Swatch(Theme option)
-        {
-            var size = Ui.S(16);
-            var image = new Bitmap(size, size);
-            using (var g = Graphics.FromImage(image))
-            {
-                using (var paper = new SolidBrush(option.Paper)) g.FillRectangle(paper, 0, 0, size - 1, size - 1);
-                using (var frame = new SolidBrush(option.Frame)) g.FillRectangle(frame, 0, 0, size - 1, size / 3);
-                using (var edge = new Pen(Color.FromArgb(90, 0, 0, 0))) g.DrawRectangle(edge, 0, 0, size - 1, size - 1);
-            }
-            return image;
+            var popup = new ColorPopup(theme, chosen => { ApplyTheme(chosen); ScheduleSave(); });
+            // Centred under the header, kept on screen.
+            var area = Screen.FromControl(this).WorkingArea;
+            var x = Math.Max(area.Left, Math.Min(Left + (Width - popup.Width) / 2, area.Right - popup.Width));
+            var y = palette.PointToScreen(new Point(0, palette.Height)).Y + Ui.S(4);
+            if (y + popup.Height > area.Bottom) y = palette.PointToScreen(Point.Empty).Y - popup.Height - Ui.S(4);
+            popup.Location = new Point(x, y);
+            popup.Show(this);
+            popup.Activate();
         }
 
         void ApplyTheme(Theme next)
@@ -240,7 +324,7 @@ namespace Stickie
             BackColor = header.BackColor = next.Frame;
             body.BackColor = toolbar.BackColor = box.BackColor = next.Paper;
             box.ForeColor = next.Ink;
-            foreach (var button in new[] { palette, pin, close }) button.SetColors(next.Frame, next.Hover, next.Active, next.Ink);
+            foreach (var button in new[] { add, palette, pin, close }) button.SetColors(next.Frame, next.Hover, next.Active, next.Ink);
             foreach (var button in new[] { bold, italic, underline, strike, bullets }) button.SetColors(next.Paper, next.Hover, next.Active, next.Ink);
         }
 
@@ -258,22 +342,25 @@ namespace Stickie
             box.Focus();
         }
 
-        void LoadNote()
+        /// <summary>Loads the saved note. False when there is none yet.</summary>
+        bool LoadNote()
         {
+            var rtf = Store.RtfPath(Id);
+            var saved = Store.ReadWindow(Id);
+            if (!File.Exists(rtf) && saved == null) return false;
             loading = true;
             try
             {
-                if (File.Exists(Store.NotePath))
+                if (File.Exists(rtf))
                 {
-                    try { box.Rtf = File.ReadAllText(Store.NotePath); }
+                    try { box.Rtf = File.ReadAllText(rtf); }
                     catch (ArgumentException)
                     {
                         // Unreadable note: keep a copy rather than overwrite it with an empty one.
-                        File.Copy(Store.NotePath, Store.NotePath + ".bad", true);
+                        File.Copy(rtf, rtf + ".bad", true);
                     }
                 }
                 box.ClearUndo();
-                var saved = Store.ReadWindow();
                 Bounds = saved != null && IsOnScreen(saved.Bounds) ? saved.Bounds : DefaultBounds();
                 SetPinned(saved != null && saved.Pinned);
                 ApplyTheme(Theme.Named(saved != null ? saved.Color : null));
@@ -284,6 +371,25 @@ namespace Stickie
             }
             finally { loading = false; }
             RefreshToolbar();
+            return true;
+        }
+
+        /// <summary>A new note: next to the one it came from, in the same colour, and saved straight away.</summary>
+        void PlaceNew(NoteForm from)
+        {
+            loading = true;
+            var bounds = DefaultBounds();
+            if (from != null)
+            {
+                var step = Ui.S(32);
+                var next = new Rectangle(from.Left + step, from.Top + step, bounds.Width, bounds.Height);
+                if (IsOnScreen(next)) bounds = next;
+            }
+            Bounds = bounds;
+            SetPinned(false);
+            loading = false;
+            RefreshToolbar();
+            SaveNow();
         }
 
         static bool IsOnScreen(Rectangle bounds)
@@ -315,9 +421,9 @@ namespace Stickie
             saveTimer.Stop();
             try
             {
-                Store.Write(Store.NotePath, box.Rtf);
+                Store.Write(Store.RtfPath(Id), box.Rtf);
                 var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-                Store.Write(Store.WindowPath, string.Format(CultureInfo.InvariantCulture,
+                Store.Write(Store.WindowPath(Id), string.Format(CultureInfo.InvariantCulture,
                     "{0},{1},{2},{3},{4},{5}", b.X, b.Y, b.Width, b.Height, TopMost ? 1 : 0, theme.Name));
             }
             catch (Exception) { }
@@ -326,8 +432,8 @@ namespace Stickie
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             SaveNow();
-            // Closed by you: don't come back at the next sign-in. Shutdown, restart and sign-out keep it.
-            if (e.CloseReason == CloseReason.UserClosing) Startup.Disable();
+            // Closed by you: this note won't come back. Shutdown, restart and sign-out keep it.
+            if (e.CloseReason == CloseReason.UserClosing && !notes.Quitting) notes.ClosedByUser(this, box.TextLength == 0);
             base.OnFormClosing(e);
         }
 
@@ -344,12 +450,7 @@ namespace Stickie
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            try
-            {
-                int round = 2; // DWMWCP_ROUND: Windows 11 rounded corners
-                Native.DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
-            }
-            catch (Exception) { }
+            Ui.RoundCorners(this, 2); // DWMWCP_ROUND
         }
 
         protected override void WndProc(ref Message m)
@@ -362,6 +463,136 @@ namespace Stickie
                 return;
             }
             base.WndProc(ref m);
+        }
+    }
+
+    /// <summary>The colour picker: a row of round swatches under the palette button.</summary>
+    sealed class ColorPopup : Form
+    {
+        readonly Theme current;
+        readonly Action<Theme> pick;
+        readonly int size = Ui.S(26), gap = Ui.S(10), pad = Ui.S(12), labelHeight = Ui.S(22);
+        readonly Font labelFont = new Font("Segoe UI", 9f);
+        readonly Font checkFont = Ui.Icons(10f);
+        int hover = -1;
+        bool closing;
+
+        public ColorPopup(Theme current, Action<Theme> pick)
+        {
+            this.current = current;
+            this.pick = pick;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            KeyPreview = true;
+            DoubleBuffered = true;
+            BackColor = current.Paper;
+            var count = Theme.All.Length;
+            ClientSize = new Size(pad * 2 + count * size + (count - 1) * gap, pad + size + labelHeight + Ui.S(4));
+        }
+
+        Rectangle Swatch(int i) { return new Rectangle(pad + i * (size + gap), pad, size, size); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var border = new Pen(Color.FromArgb(50, current.Ink))) g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+
+            for (var i = 0; i < Theme.All.Length; i++)
+            {
+                var option = Theme.All[i];
+                var circle = Swatch(i);
+                if (i == hover || option == current)
+                {
+                    var ring = Rectangle.Inflate(circle, Ui.S(3), Ui.S(3));
+                    var alpha = option == current ? 200 : 110;
+                    using (var pen = new Pen(Color.FromArgb(alpha, current.Ink), Math.Max(1.5f, Ui.Factor * 1.5f))) g.DrawEllipse(pen, ring);
+                }
+                using (var fill = new SolidBrush(option.Frame)) g.FillEllipse(fill, circle);
+                using (var edge = new Pen(Color.FromArgb(45, 0, 0, 0))) g.DrawEllipse(edge, circle);
+                if (option == current)
+                    TextRenderer.DrawText(g, Ui.Glyph(0xE73E), checkFont, circle, option.Ink,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+
+            var name = (hover >= 0 ? Theme.All[hover] : current).Name;
+            var label = new Rectangle(0, pad + size + Ui.S(2), Width, labelHeight);
+            TextRenderer.DrawText(g, name, labelFont, label, Color.FromArgb(200, current.Ink),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        int SwatchAt(Point p)
+        {
+            for (var i = 0; i < Theme.All.Length; i++)
+                if (Rectangle.Inflate(Swatch(i), Ui.S(4), Ui.S(4)).Contains(p)) return i;
+            return -1;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            var at = SwatchAt(e.Location);
+            if (at != hover) { hover = at; Cursor = at >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hover = -1;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            var at = SwatchAt(e.Location);
+            if (at >= 0) { pick(Theme.All[at]); Dismiss(); }
+            base.OnMouseClick(e);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) Dismiss();
+            base.OnKeyDown(e);
+        }
+
+        // Clicking anywhere else closes the picker.
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (!closing && IsHandleCreated) BeginInvoke(new Action(Dismiss));
+        }
+
+        void Dismiss()
+        {
+            if (closing || IsDisposed) return;
+            closing = true;
+            Close(); // a form shown with Show() disposes itself on Close
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            closing = true;
+            base.OnFormClosed(e);
+            labelFont.Dispose();
+            checkFont.Dispose();
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Ui.RoundCorners(this, 3); // DWMWCP_ROUNDSMALL
         }
     }
 
@@ -522,28 +753,98 @@ namespace Stickie
         }
     }
 
+    /// <summary>
+    /// Each open note is a pair of files in notes\: &lt;id&gt;.rtf (the text) and &lt;id&gt;.txt
+    /// (x,y,width,height,pinned,colour). A note you close moves to closed\, so it can still be recovered.
+    /// </summary>
     static class Store
     {
         internal static string Dir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Stickie");
 
-        public static string NotePath { get { return Path.Combine(Dir, "note.rtf"); } }
-        public static string WindowPath { get { return Path.Combine(Dir, "window.txt"); } }
+        const int KeepClosed = 50;
+
+        static string NotesDir { get { return Path.Combine(Dir, "notes"); } }
+        static string ClosedDir { get { return Path.Combine(Dir, "closed"); } }
+
+        public static string RtfPath(string id) { return Path.Combine(NotesDir, id + ".rtf"); }
+        public static string WindowPath(string id) { return Path.Combine(NotesDir, id + ".txt"); }
+
+        public static string NewId()
+        {
+            var id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
+            while (File.Exists(RtfPath(id)) || File.Exists(WindowPath(id))) id += "x";
+            return id;
+        }
+
+        public static List<string> OpenIds()
+        {
+            MigrateSingleNote();
+            if (!Directory.Exists(NotesDir)) return new List<string>();
+            return Directory.GetFiles(NotesDir, "*.rtf").Concat(Directory.GetFiles(NotesDir, "*.txt"))
+                .Select(Path.GetFileNameWithoutExtension).Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(id => id, StringComparer.Ordinal).ToList();
+        }
+
+        /// <summary>Stickie 0.1 kept one note in note.rtf and window.txt.</summary>
+        static void MigrateSingleNote()
+        {
+            var rtf = Path.Combine(Dir, "note.rtf");
+            var window = Path.Combine(Dir, "window.txt");
+            if (!File.Exists(rtf) && !File.Exists(window)) return;
+            try
+            {
+                Directory.CreateDirectory(NotesDir);
+                var id = NewId();
+                if (File.Exists(rtf)) File.Move(rtf, RtfPath(id));
+                if (File.Exists(window)) File.Move(window, WindowPath(id));
+            }
+            catch (Exception) { }
+        }
 
         public static void Write(string path, string text)
         {
-            Directory.CreateDirectory(Dir);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
             var temp = path + ".tmp";
             File.WriteAllText(temp, text);
             if (File.Exists(path)) File.Replace(temp, path, null);
             else File.Move(temp, path);
         }
 
-        /// <summary>window.txt: x,y,width,height,pinned,colour. Older files without the colour are yellow.</summary>
-        public static SavedWindow ReadWindow()
+        /// <summary>A closed note leaves notes\. An empty one is deleted; the rest go to closed\, newest 50 kept.</summary>
+        public static void Retire(string id, bool empty)
         {
-            if (!File.Exists(WindowPath)) return null;
-            var parts = File.ReadAllText(WindowPath).Trim().Split(',');
+            try
+            {
+                if (empty)
+                {
+                    File.Delete(RtfPath(id));
+                    File.Delete(WindowPath(id));
+                    return;
+                }
+                Directory.CreateDirectory(ClosedDir);
+                foreach (var path in new[] { RtfPath(id), WindowPath(id) })
+                {
+                    if (!File.Exists(path)) continue;
+                    var target = Path.Combine(ClosedDir, Path.GetFileName(path));
+                    if (File.Exists(target)) File.Delete(target);
+                    File.Move(path, target);
+                }
+                var old = Directory.GetFiles(ClosedDir, "*.rtf").OrderByDescending(f => f, StringComparer.Ordinal).Skip(KeepClosed);
+                foreach (var path in old)
+                {
+                    File.Delete(path);
+                    File.Delete(Path.ChangeExtension(path, ".txt"));
+                }
+            }
+            catch (Exception) { }
+        }
+
+        public static SavedWindow ReadWindow(string id)
+        {
+            var path = WindowPath(id);
+            if (!File.Exists(path)) return null;
+            var parts = File.ReadAllText(path).Trim().Split(',');
             if (parts.Length < 4) return null;
             var n = new int[5];
             for (var i = 0; i < parts.Length && i < 5; i++)
@@ -626,8 +927,8 @@ namespace Stickie
         }
 
         /// <summary>
-        /// A Start menu shortcut, so Windows Search finds Stickie. It stays after you close the note,
-        /// so you can search for Stickie to bring the note back.
+        /// A Start menu shortcut, so Windows Search finds Stickie. It stays after you close your notes,
+        /// so you can search for Stickie to start a new one.
         /// </summary>
         public static void EnsureStartMenuShortcut()
         {
@@ -645,7 +946,7 @@ namespace Stickie
                     if (File.Exists(path) && string.Equals(target, exe, StringComparison.OrdinalIgnoreCase)) return;
                     linkType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { exe });
                     linkType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link, new object[] { Path.GetDirectoryName(exe) });
-                    linkType.InvokeMember("Description", BindingFlags.SetProperty, null, link, new object[] { "One sticky note" });
+                    linkType.InvokeMember("Description", BindingFlags.SetProperty, null, link, new object[] { "Sticky notes" });
                     linkType.InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
                     Marshal.FinalReleaseComObject(link);
                 }
@@ -665,6 +966,13 @@ namespace Stickie
 
         /// <summary>A Segoe MDL2 Assets icon by its code point.</summary>
         public static string Glyph(int codePoint) { return ((char)codePoint).ToString(); }
+
+        /// <summary>Windows 11 rounded corners; older Windows ignores it.</summary>
+        public static void RoundCorners(Form form, int preference)
+        {
+            try { Native.DwmSetWindowAttribute(form.Handle, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref preference, sizeof(int)); }
+            catch (Exception) { }
+        }
     }
 
     static class Native

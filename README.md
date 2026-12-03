@@ -1,27 +1,30 @@
 # Stickie
 
-One sticky note for the Windows desktop. It stays where you put it, keeps its text
-across restarts and shutdowns, and goes away only when you close it.
+Sticky notes for the Windows desktop. They stay where you put them, keep their text
+across restarts and shutdowns, and go away only when you close them.
 
-<img src="docs/screenshot.png" alt="Three Stickie notes in yellow, blue and charcoal with formatted lists" width="100%">
+<img src="docs/screenshot.png" alt="Three Stickie notes in yellow, pink and charcoal, with the colour picker open on the yellow one" width="100%">
 
 ## Features
 
-- **Edit in place.** Click the note and type. Every change saves within half a second.
+- **As many notes as you like.** **＋** or Ctrl+N opens a new note next to the current
+  one, in the same colour.
+- **Edit in place.** Click a note and type. Every change saves within half a second.
 - **Formatting:** bold, italic, underline, strikethrough and bullets, from the toolbar
   or the keyboard.
 - **Colours.** The palette button picks yellow, green, pink, purple, blue, gray or
   charcoal.
-- **Stays put.** Position, size and colour are saved. After a restart or shutdown
-  the note comes back at sign-in.
-- **Pin** keeps it on top of other windows.
+- **Stays put.** Each note's position, size and colour are saved. After a restart or
+  shutdown your open notes come back at sign-in.
+- **Pin** keeps a note on top of other windows.
 - **Plain paste.** Text pasted from a web page or email takes the note's font. Links
   are clickable.
-- **Small.** One 30 KB exe and no installer. It uses the .NET Framework that ships
+- **Small.** One 40 KB exe and no installer. It uses the .NET Framework that ships
   with Windows.
 
 | Shortcut | Action |
 |---|---|
+| Ctrl+N | New note |
 | Ctrl+B | Bold |
 | Ctrl+I | Italic |
 | Ctrl+U | Underline |
@@ -29,11 +32,15 @@ across restarts and shutdowns, and goes away only when you close it.
 | Ctrl+Shift+L | Bullets |
 | Ctrl+Z | Undo |
 
-Drag the top bar to move the note and any edge to resize it.
+Drag the top bar to move a note and any edge to resize it.
 
-**✕ closes the note for good**, and it won't start at the next sign-in. The text stays
-saved, so searching for **Stickie** in the Start menu brings the same note back.
-Starting it while it is already open brings the note to the front.
+**✕ closes a note for good.** It won't come back at the next sign-in; the notes you
+leave open do. When you close the last one, Stickie stops starting at sign-in. A
+closed note with text is kept in `%LOCALAPPDATA%\Stickie\closed` (the newest 50), so you
+can recover one by moving its two files back to `notes`.
+
+Search for **Stickie** in the Start menu to bring your notes to the front, or to start
+a new note when none is open.
 
 ## Install
 
@@ -44,6 +51,14 @@ Starting it while it is already open brings the note to the front.
 
 The exe is not code-signed, so on the first run Windows may show "Windows protected
 your PC". Click **More info**, then **Run anyway**.
+
+## Update
+
+1. Run `Stickie.exe --exit` in its folder. This quits Stickie and keeps every note
+   open for the next start.
+2. Replace the exe and start it.
+
+Notes from Stickie 0.1 move to the new layout on the first start.
 
 ## Build
 
@@ -58,13 +73,13 @@ This compiles `Stickie.cs` with the C# compiler that ships with Windows
 
 | What | Where |
 |---|---|
-| The note | `%LOCALAPPDATA%\Stickie\note.rtf` |
-| Position, size, pin, colour | `%LOCALAPPDATA%\Stickie\window.txt` |
+| Open notes | `%LOCALAPPDATA%\Stickie\notes`: `<id>.rtf` (text) and `<id>.txt` (position, size, pin, colour) |
+| Closed notes | `%LOCALAPPDATA%\Stickie\closed` |
 | Start menu shortcut | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Stickie.lnk` |
 | Start at sign-in | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Stickie` |
 
-To uninstall, close the note with ✕, then delete the exe, the Start menu shortcut and
-`%LOCALAPPDATA%\Stickie`.
+To uninstall, close every note with ✕, then delete the exe, the Start menu shortcut
+and `%LOCALAPPDATA%\Stickie`.
 
 ## License
 
