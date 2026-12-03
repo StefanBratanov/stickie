@@ -30,14 +30,15 @@ across restarts and shutdowns, and goes away only when you close it.
 Drag the top bar to move the note and any edge to resize it.
 
 **✕ closes the note for good**, and it won't start at the next sign-in. The text stays
-saved, so running `Stickie.exe` again brings the same note back. Starting it while it
+saved, so searching for **Stickie** in the Start menu brings the same note back. Starting it while it
 is already open brings the note to the front.
 
 ## Install
 
 1. Build it (below) or take `Stickie.exe` from a release.
 2. Put it in a permanent folder, for example `%LOCALAPPDATA%\Programs\Stickie`.
-3. Run it once. From then on it starts when you sign in.
+3. Run it once. It adds itself to the Start menu, so Windows Search finds it, and
+   from then on it starts when you sign in.
 
 ## Build
 
@@ -54,6 +55,8 @@ This compiles `Stickie.cs` with the C# compiler that ships with Windows
 |---|---|
 | The note | `%LOCALAPPDATA%\Stickie\note.rtf` |
 | Position, size, pin | `%LOCALAPPDATA%\Stickie\window.txt` |
+| Start menu shortcut | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Stickie.lnk` |
 | Start at sign-in | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Stickie` |
 
-To uninstall, close the note with ✕, then delete the exe and `%LOCALAPPDATA%\Stickie`.
+To uninstall, close the note with ✕, then delete the exe, the Start menu shortcut and
+`%LOCALAPPDATA%\Stickie`.

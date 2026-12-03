@@ -6,6 +6,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -53,6 +54,7 @@ namespace Stickie
                 listener.Start();
 
                 Startup.Enable();
+                Startup.EnsureStartMenuShortcut();
                 Application.Run(form);
                 GC.KeepAlive(mutex);
             }
@@ -79,7 +81,7 @@ namespace Stickie
             BackColor = Frame;
             Padding = new Padding(Ui.S(3));
             MinimumSize = new Size(Ui.S(180), Ui.S(140));
-            Icon = Ui.MakeIcon(Frame, Paper, Ink);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
 
             // Body: the note itself.
             var body = new EdgePanel { Dock = DockStyle.Fill, BackColor = Paper, Padding = new Padding(Ui.S(12), Ui.S(8), Ui.S(4), 0) };
@@ -526,6 +528,35 @@ namespace Stickie
             }
             catch (Exception) { }
         }
+
+        /// <summary>
+        /// A Start menu shortcut, so Windows Search finds Stickie. It stays after you close the note,
+        /// so you can search for Stickie to bring the note back.
+        /// </summary>
+        public static void EnsureStartMenuShortcut()
+        {
+            try
+            {
+                var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Stickie.lnk");
+                var exe = Application.ExecutablePath;
+                var shellType = Type.GetTypeFromProgID("WScript.Shell");
+                var shell = Activator.CreateInstance(shellType);
+                try
+                {
+                    var link = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { path });
+                    var linkType = link.GetType();
+                    var target = linkType.InvokeMember("TargetPath", BindingFlags.GetProperty, null, link, null) as string;
+                    if (File.Exists(path) && string.Equals(target, exe, StringComparison.OrdinalIgnoreCase)) return;
+                    linkType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { exe });
+                    linkType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link, new object[] { Path.GetDirectoryName(exe) });
+                    linkType.InvokeMember("Description", BindingFlags.SetProperty, null, link, new object[] { "One sticky note" });
+                    linkType.InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
+                    Marshal.FinalReleaseComObject(link);
+                }
+                finally { Marshal.FinalReleaseComObject(shell); }
+            }
+            catch (Exception) { }
+        }
     }
 
     static class Ui
@@ -535,26 +566,6 @@ namespace Stickie
         public static int S(int value) { return (int)Math.Round(value * Factor); }
 
         public static Font Icons(float points) { return new Font("Segoe MDL2 Assets", points); }
-
-        public static Icon MakeIcon(Color frame, Color paper, Color ink)
-        {
-            using (var bmp = new Bitmap(32, 32))
-            using (var g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-                using (var paperBrush = new SolidBrush(paper)) g.FillRectangle(paperBrush, 3, 3, 26, 26);
-                using (var frameBrush = new SolidBrush(frame)) g.FillRectangle(frameBrush, 3, 3, 26, 7);
-                using (var pen = new Pen(ink, 2f))
-                {
-                    g.DrawLine(pen, 8, 15, 24, 15);
-                    g.DrawLine(pen, 8, 20, 24, 20);
-                    g.DrawLine(pen, 8, 25, 18, 25);
-                }
-                using (var border = new Pen(Color.FromArgb(0xC9, 0xB1, 0x45), 1f)) g.DrawRectangle(border, 3, 3, 25, 25);
-                return Icon.FromHandle(bmp.GetHicon());
-            }
-        }
     }
 
     static class Native
