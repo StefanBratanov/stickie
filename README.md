@@ -5,6 +5,22 @@ across restarts and shutdowns, and go away only when you close them.
 
 <img src="docs/screenshot.png" alt="Three Stickie notes in yellow, pink and charcoal, with the colour picker open on the yellow one" width="100%">
 
+## Why Stickie
+
+Microsoft Sticky Notes is built around a notes list and a Microsoft account. Recent
+versions run inside OneNote, and at sign-in they can open the list or a docked panel
+along with your notes. Stickie is for people who want the notes and nothing else.
+
+- **Only your notes at sign-in.** The notes you left open come back exactly where you
+  left them. No list, no panel, no app window to dismiss.
+- **No account and no sync.** Notes stay on your PC as plain RTF files in
+  `%LOCALAPPDATA%\Stickie`, ready to back up, search or open in Word. Stickie never
+  connects to the network.
+- **Lightweight.** A single 45 KB executable on the .NET Framework built into Windows.
+  No installer, no Store package and no background service.
+- **Closing means closing.** ✕ takes a note off your desktop for good, and the
+  Closed notes list brings it back if you change your mind.
+
 ## Features
 
 - **As many notes as you like.** **＋** or Ctrl+N opens a new note next to the current
